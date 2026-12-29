@@ -1,0 +1,8 @@
+.Rhistory
+.RData
+.Rproj.user/
+.Renviron
+data/
+output/
+*.adj
+invalid_geometry_*

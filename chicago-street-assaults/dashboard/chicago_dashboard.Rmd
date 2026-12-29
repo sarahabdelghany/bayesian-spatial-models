@@ -1,0 +1,297 @@
+---
+title: "Mixed-Use Environments and Street Assaults"
+output:
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: fill
+    self_contained: true
+    theme:
+      version: 4
+      bg: "#FBFAF7"
+      fg: "#1B2227"
+      primary: "#2171B5"
+      secondary: "#FEE391"
+      navbar-bg: "#2171B5"
+      base_font:
+        google: "Inter"
+      heading_font:
+        google: "Space Grotesk"
+---
+
+```{r edit-here, include=FALSE}
+# =====================================================================================
+# EDIT HERE
+# =====================================================================================
+# Folder that holds chicago_dashboard.rds (written by chicago_dashboard_export.R into the script's dir_out)
+dir_out <- "../output"   # folder that holds chicago_dashboard.rds
+
+# Colours (the project's palette)
+ink    <- "#1B2227"; paper <- "#FBFAF7"; grey <- "#AEB5BC"
+# Map colours: exactly the script's maps (section 12.1, cell_map): a continuous blue -> yellow gradient,
+# flux_ramp(9), linear over each map's own range; grey85 = city land with no model cell; grey40 = city outline
+flux_blue   <- "#2171B5"   # RColorBrewer Blues[7]
+flux_yellow <- "#FEE391"   # RColorBrewer YlOrBr[3]
+flux_ramp   <- grDevices::colorRampPalette(c(flux_blue, flux_yellow))
+footer   <- "STAT 300 · Abdelghany Sarah · 2026"
+basemap  <- "Esri.WorldGrayCanvas"   # grey basemap, no API key; alternative: "OpenStreetMap" (in colour)
+```
+
+```{r setup, include=FALSE}
+library(flexdashboard); library(leaflet); library(plotly); library(DT); library(dplyr); library(sf); library(htmltools)
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+
+f <- file.path(dir_out, "chicago_dashboard.rds")
+if (!file.exists(f)) stop("Not found: ", f, "\nRun chicago_dashboard_export.R after the main script first.", call. = FALSE)
+d <- readRDS(f)
+cells <- d$cells
+
+# --- numbers used in the text, all read from the results --------------------------------
+fx    <- d$fixed
+get_b <- function(t) fx[fx$term == t, ]
+b1 <- get_b("C"); b2 <- get_b("D"); b3 <- get_b("CD"); b4 <- get_b("P")
+bd <- d$by_density
+dp <- round(d$density_points[, "D_raw"])
+sc <- d$scales
+n_pts <- nrow(d$points); n_cells <- nrow(cells)
+fmt  <- function(x, k = 2) formatC(x, format = "f", digits = k, big.mark = ",")
+ci   <- function(r, k = 3) paste0(fmt(r$lower, k), " to ", fmt(r$upper, k))
+
+# real density <-> model's standardised D
+to_res <- function(dz) { v <- sc$D_mean + dz * sc$D_sd; if (isTRUE(sc$D_log)) expm1(v) else v }
+to_dz  <- function(res) ((if (isTRUE(sc$D_log)) log1p(res) else res) - sc$D_mean) / sc$D_sd
+
+# --- leaflet helpers --------------------------------------------------------------------------
+slug <- function(x) tolower(gsub("[^A-Za-z0-9]+", "-", x))
+base_map <- function() {
+  bb <- unname(st_bbox(cells))
+  leaflet(options = leafletOptions(zoomSnap = 0.25, preferCanvas = TRUE)) |>
+    addProviderTiles(basemap) |>
+    fitBounds(bb[1], bb[2], bb[3], bb[4]) |>
+    addPolygons(data = d$city, fillColor = "#D9D9D9", fillOpacity = 1, stroke = FALSE)   # grey85, as in the script
+}
+outline <- function(m) addPolylines(m, data = d$city, color = "#666666", weight = 1, opacity = 1)   # grey40 outline on top
+# one map, several base layers; only the legend of the shown layer stays visible
+legend_switch <- function(m, first) htmlwidgets::onRender(m, sprintf("
+function(el, x) {
+  var map = this;
+  function slug(s){ return s.toLowerCase().replace(/[^a-z0-9]+/g, '-'); }
+  function show(name){
+    el.querySelectorAll('.legend').forEach(function(l){
+      l.style.display = l.classList.contains('lg-' + slug(name)) ? '' : 'none';
+    });
+  }
+  show('%s');
+  map.on('baselayerchange', function(e){ show(e.name); });
+}", first))
+
+popup <- with(sf::st_drop_geometry(cells), paste0(
+  "<b>Cell ", id, "</b><br>",
+  "Observed assaults: <b>", Y_assault, "</b><br>",
+  "Expected: <b>", fmt(NE, 1), "</b> (", fmt(LL, 1), "–", fmt(UL, 1), ")<br>",
+  "Spatial effect f<sub>s</sub>: ", fmt(re_spatial, 2), "<br>",
+  "% commercial: ", fmt(C_raw, 1), " · residents/km²: ", fmt(D_raw, 0), " · % poverty: ", fmt(P_raw, 1), "<br>",
+  "In-city area: ", fmt(cellarea, 3), " km²"))
+
+add_layer <- function(m, v, group, pal, title, fmt_lab = labelFormat(), values = v, pop = TRUE) {
+  m |>
+    addPolygons(data = cells, group = group, fillColor = pal(v), fillOpacity = 1, stroke = FALSE,
+                popup = if (pop) popup else NULL,
+                highlightOptions = highlightOptions(stroke = TRUE, weight = 2, color = ink, bringToFront = TRUE)) |>
+    addLegend(position = "bottomright", pal = pal, values = values, title = title, opacity = 0.9,
+              labFormat = fmt_lab, className = paste0("info legend lg-", slug(group)))
+}
+log_lab <- labelFormat(transform = function(x) round(expm1(x)))
+# the script's scale_fill_gradientn(colors = flux_ramp(9)): continuous, linear, over the values shown
+pal_eq <- function(v) colorNumeric(flux_ramp(9), domain = range(v, na.rm = TRUE), na.color = "transparent")
+
+# --- plotly look --------------------------------------------------------------------------------
+pl_font <- list(family = "Inter, Arial, sans-serif", color = ink, size = 13)
+pl_layout <- function(p, ...) layout(p, font = pl_font, paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
+                                     hoverlabel = list(font = pl_font), margin = list(l = 60, r = 20, t = 30, b = 50), ...) |>
+  config(displaylogo = FALSE, modeBarButtonsToRemove = c("lasso2d", "select2d", "autoScale2d"))
+```
+
+```{css}
+.navbar-brand { font-weight: 600; letter-spacing: 0.01em; }
+.chart-title { font-family: 'Space Grotesk', Arial, sans-serif; font-weight: 600; font-size: 15px; border-bottom: 1px solid #E5E2DA; }
+.chart-wrapper { border: 1px solid #E5E2DA; border-radius: 10px; box-shadow: none; }
+.value-box { border-radius: 10px; }
+.value-box .value { font-family: 'Space Grotesk', Arial, sans-serif; }
+.leaflet-container { background: #F4F2EC; border-radius: 0 0 10px 10px; }
+.info.legend { font-family: Inter, Arial, sans-serif; font-size: 12px; line-height: 1.35; }
+.leaflet-control-layers { font-family: Inter, Arial, sans-serif; font-size: 13px; }
+.lede { font-size: 15px; line-height: 1.55; padding: 4px 6px; }
+.lede b { color: #2171B5; }
+.lede .big { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 34px; font-weight: 600; color: #1B2227; line-height: 1.1; margin: 6px 0 10px; }
+.foot { color: #6B7280; font-size: 12px; margin-top: 10px; }
+```
+
+Fixed effects {data-icon="fa-sliders"}
+=====================================
+
+Row
+-----------------------------------------------------------------------
+
+### Posterior distribution of each coefficient · yellow = 95% credible interval, dashed = mean {data-width=620}
+
+```{r}
+lab <- c(C = "% commercial (C)", D = "log density (D)", CD = "commercial × density (CD)", P = "% poverty (P)")
+plots <- lapply(names(lab), function(tm) {
+  m <- d$marg[d$marg$term == tm, ]; r <- get_b(tm)
+  inside <- m[m$x >= r$lower & m$x <= r$upper, ]
+  plot_ly(m, x = ~x, y = ~y, type = "scatter", mode = "lines", line = list(color = flux_blue, width = 2),
+          hovertemplate = paste0(lab[[tm]], "<br>β = %{x:.3f}<br>density %{y:.1f}<extra></extra>"), showlegend = FALSE) |>
+    add_trace(data = inside, x = ~x, y = ~y, fill = "tozeroy", fillcolor = paste0(flux_yellow, "CC"), line = list(width = 0),
+              hoverinfo = "skip") |>
+    add_segments(x = r$mean, xend = r$mean, y = 0, yend = max(m$y), line = list(color = flux_blue, width = 1.5, dash = "dash"),
+                 hovertemplate = paste0("posterior mean ", fmt(r$mean, 3), "<extra></extra>")) |>
+    layout(xaxis = list(title = lab[[tm]], zeroline = FALSE, gridcolor = "#ECE9E2"),
+           yaxis = list(title = "", showticklabels = FALSE, gridcolor = "#ECE9E2"))
+})
+subplot(plots, nrows = 2, titleX = TRUE, margin = c(0.04, 0.04, 0.1, 0.1)) |> pl_layout()
+```
+
+### Coefficients as rate ratios {data-width=380}
+
+```{r}
+tab <- fx[fx$term %in% names(lab), ] |>
+  transmute(Term = unname(lab[term]), `Mean β` = round(mean, 3), `95% CrI` = paste0(fmt(lower, 3), " to ", fmt(upper, 3)),
+            `Rate ratio` = round(exp(mean), 2),
+            Reading = case_when(term == "C"  ~ paste0("+", round(100 * (exp(mean) - 1)), "% intensity per SD, at mean density"),
+                                term == "D"  ~ paste0("× ", fmt(exp(mean)), " per SD of log density, at mean commercial share"),
+                                term == "CD" ~ "commercial effect grows with density",
+                                term == "P"  ~ paste0("+", round(100 * (exp(mean) - 1)), "% intensity per SD")))
+datatable(tab, rownames = FALSE, options = list(dom = "t", ordering = FALSE, pageLength = 10),
+          class = "compact stripe") |>
+  formatStyle("Term", fontWeight = "bold") |>
+  formatStyle(c("Term", "Mean β", "95% CrI", "Rate ratio", "Reading"), target = "row",
+              backgroundColor = styleEqual(lab[["CD"]], "#FFF5CC"), valueColumns = "Term")
+```
+
+```{r}
+sc_tab <- d$covariate_scales[c(1, 2, 4), ]
+div(class = "lede", style = "margin-top:12px",
+  p(tags$b("One SD in real units. "), "% commercial: ", fmt(sc_tab$sd[1], 1), " points; % poverty: ", fmt(sc_tab$sd[3], 1),
+    " points; density is on the log scale, so one SD is roughly an ", round(exp(sc$D_sd)), "-fold change in residents per km²."),
+  p(tags$b("Held fixed: "), "the other covariates at their means and the spatial effects f", tags$sub("s"), ", f", tags$sub("u"), "."))
+```
+
+Row {data-height=330}
+-----------------------------------------------------------------------
+
+### Commercial × density · rate ratio per +1 SD of commercial land, at three density levels {data-width=620}
+
+```{r}
+lv <- data.frame(level = factor(paste0(c("Low", "Mean", "High"), " density<br>", format(dp, big.mark = ","), " residents/km²"),
+                                levels = paste0(c("Low", "Mean", "High"), " density<br>", format(dp, big.mark = ","), " residents/km²")),
+                 rr = bd$ratio, lo = bd$ratio_lower, hi = bd$ratio_upper)
+plot_ly(lv, x = ~level, y = ~rr, type = "scatter", mode = "markers+lines",
+        marker = list(size = 14, color = flux_blue, line = list(color = flux_yellow, width = 2)), line = list(color = flux_blue, width = 2),
+        error_y = list(type = "data", symmetric = FALSE, array = ~hi - rr, arrayminus = ~rr - lo, color = flux_blue, thickness = 1.5, width = 8),
+        text = ~paste0("rate ratio ", fmt(rr), " (95% CrI ", fmt(lo), "–", fmt(hi), ")"), hoverinfo = "text") |>
+  pl_layout(xaxis = list(title = ""), yaxis = list(title = "rate ratio", range = c(1, max(lv$hi) * 1.05), gridcolor = "#ECE9E2"),
+            showlegend = FALSE)
+```
+
+### What it shows {data-width=380}
+
+```{r}
+div(class = "lede",
+  p("One SD more commercial land raises street-assault intensity at every density level, and by more where more people live: ",
+    tags$b(fmt(bd$ratio[1])), " in sparse cells, ", tags$b(fmt(bd$ratio[2])), " at average density, ", tags$b(fmt(bd$ratio[3])), " in dense cells."),
+  p("All intervals sit above 1. Residential density amplified the commercial effect (β₃ = ", fmt(b3$mean, 3), ", 95% CrI ", ci(b3), "); it did not offset it."))
+```
+
+Spatial effects {data-icon="fa-globe"}
+=====================================
+
+Row
+-----------------------------------------------------------------------
+
+### Structured effect f<sub>s</sub> (rw2d) · yellow = more assaults than the covariates predict, relative to other cells
+
+```{r}
+ps <- pal_eq(cells$re_spatial)
+base_map() |>
+  addPolygons(data = cells, fillColor = ps(cells$re_spatial), fillOpacity = 1, stroke = FALSE,
+              popup = popup, highlightOptions = highlightOptions(stroke = TRUE, weight = 2, color = ink, bringToFront = TRUE)) |>
+  outline() |>
+  addLegend("bottomright", pal = ps, values = cells$re_spatial, title = "f<sub>s</sub>, log scale",
+            labFormat = labelFormat(digits = 1))
+```
+
+### Unstructured effect f<sub>u</sub> (iid) · cell-to-cell noise
+
+```{r}
+pu <- pal_eq(cells$re_iid)
+base_map() |>
+  addPolygons(data = cells, fillColor = pu(cells$re_iid), fillOpacity = 1, stroke = FALSE,
+              popup = popup, highlightOptions = highlightOptions(stroke = TRUE, weight = 2, color = ink, bringToFront = TRUE)) |>
+  outline() |>
+  addLegend("bottomright", pal = pu, values = cells$re_iid, title = "f<sub>u</sub>, log scale",
+            labFormat = labelFormat(digits = 1))
+```
+
+Row {data-height=430}
+-----------------------------------------------------------------------
+
+### How sure is the model about f<sub>s</sub>? Width of its 95% credible interval in each cell {data-width=640}
+
+```{r}
+ci_w <- cells$re_spatial_hi - cells$re_spatial_lo
+# quantile classes: each colour holds 20% of cells, so a few wide edge cells no longer wash the map blue
+w_col <- flux_ramp(5)                       # same blue-to-yellow gradient as the other maps
+pw <- colorQuantile(w_col, ci_w, n = 5, na.color = "transparent")
+brk <- quantile(ci_w, seq(0, 1, 0.2), na.rm = TRUE)
+w_lab <- paste0(fmt(head(brk, -1), 2), " – ", fmt(brk[-1], 2), c(" (most sure)", "", "", "", " (least sure)"))
+base_map() |>
+  addPolygons(data = cells, fillColor = pw(ci_w), fillOpacity = 1, stroke = FALSE,
+              popup = paste0(popup, "<br>f<sub>s</sub> 95% CrI: ", fmt(cells$re_spatial_lo, 2), " to ", fmt(cells$re_spatial_hi, 2)),
+              highlightOptions = highlightOptions(stroke = TRUE, weight = 2, color = ink, bringToFront = TRUE)) |>
+  outline() |>
+  addLegend("bottomright", colors = w_col, labels = w_lab, opacity = 1,
+            title = "f<sub>s</sub> 95% CrI width<br>(20% of cells each)")
+```
+
+### Reading the spatial effects {data-width=360}
+
+```{r}
+div(class = "lede",
+  p("f", tags$sub("s"), " is the smooth part of what land use, density and poverty do not explain. It is highest across the West and South Sides and lowest around O’Hare and the southwest edge, a regional pattern rather than single cells."),
+  p("f", tags$sub("u"), " is the cell-to-cell remainder: small for most of the city, with a few odd cells."),
+  p("The left map shows how sure the model is about f", tags$sub("s"), ": blue cells have the narrowest 95% intervals, yellow the widest; each colour holds a fifth of the cells. Widths are in the units of f", tags$sub("s"), " (log rate): a width of 0.5 means the upper limit is about 1.6 times the lower in assault rate."),
+  p("Read f", tags$sub("s"), " by comparing places, not by its sign: its level trades off against the intercept, so ‘higher than other cells’ is the safe reading. It is residual variation, not an adjustment for unmeasured causes."))
+```
+
+Predictions {data-icon="fa-bullseye"}
+=====================================
+
+Row
+-----------------------------------------------------------------------
+
+### Expected assaults per cell · switch between the mean, its 95% limits and the observed counts {data-width=640}
+
+```{r}
+first <- "Posterior mean"
+m <- base_map()                                   # each layer on its own scale, as the script's panels
+m <- add_layer(m, cells$NE, first, pal_eq(cells$NE), "Count<br>(mean)")
+m <- add_layer(m, cells$LL, "Lower 2.5%", pal_eq(cells$LL), "Count<br>(2.5%)", pop = FALSE)
+m <- add_layer(m, cells$UL, "Upper 97.5%", pal_eq(cells$UL), "Count<br>(97.5%)", pop = FALSE)
+m <- add_layer(m, cells$Y_assault, "Observed", pal_eq(cells$Y_assault), "Count<br>(observed)", pop = FALSE)
+m <- outline(m)
+m <- addLayersControl(m, baseGroups = c(first, "Lower 2.5%", "Upper 97.5%", "Observed"),
+                      options = layersControlOptions(collapsed = FALSE))
+legend_switch(m, first)
+```
+
+### Reading the map {data-width=320}
+
+```{r}
+top <- which.max(cells$NE)
+div(class = "lede",
+  p("Each cell shows the model’s expected number of street assaults in 2023: the fitted intensity times the cell’s in-city area. Use the layer switch to see the lower and upper 95% limits of that expectation and the observed counts."),
+  p("Expected assaults peak downtown by the lakefront, up to ", tags$b(fmt(cells$NE[top], 1)), " in one 1,000 ft cell (95% CrI ",
+    fmt(cells$LL[top], 1), "–", fmt(cells$UL[top], 1), "), and stay raised across the West Side and the north lakefront."),
+  p("The 95% limits are widest where expected counts are highest."),
+  div(class = "foot", "Limits are for the expected count (the intensity), not for a new year’s count. ", footer))
+```
