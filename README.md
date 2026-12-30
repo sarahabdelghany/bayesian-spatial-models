@@ -8,7 +8,7 @@ Three studies in Bayesian spatial statistics, written in R with R-INLA during do
 | `chicago-street-assaults` | Does residential density change the association between commercial land use and street assaults? | Log-Gaussian Cox process on a grid |
 | `chicago-job-accessibility` | Do local or regional job accessibility and jobs-housing balance explain long commutes? | Binomial regression with a BYM2 spatial effect |
 
-Write-ups with maps and results: <https://sarahabdelghany.github.io/research/>
+Write-ups with maps and results: <https://sarahabdelghany.github.io>
 
 ## Running the scripts
 
